@@ -6,27 +6,42 @@ import argparse
 import signal
 import sys
 import atexit
+import time
 from i3ipc.aio import Connection
 
 pid_file = '{XDG_RUNTIME_DIR}/swap_focus.pid'.format_map(os.environ)
+# Focused windows (container ids), most recent first. Closed windows are dropped.
 window_stack = []
+RECONNECT_TIMEOUT = 10  # seconds to wait for the window manager after a restart
+
+
+async def swap_focus(i3):
+    """Focus the most recent window in the history that is still open."""
+    tree = await i3.get_tree()
+    focused = tree.find_focused()
+    focused_id = focused.id if focused else None
+    workspace = focused.workspace() if focused else None
+    for window_id in list(window_stack):
+        window = tree.find_by_id(window_id)
+        if window is None:
+            # Closed while no event reached us (e.g. during a reconnect).
+            forget(window_id)
+            continue
+        if window_id == focused_id or "ignore_focus" in window.marks:
+            continue
+        if stay_in_workspace and (workspace is None or window.workspace() is None
+                                  or window.workspace().id != workspace.id):
+            continue
+        await i3.command(f'[con_id={window_id}] focus')
+        return
 
 
 async def on_signal(i3):
-    if window_stack:
-        window_id = window_stack.pop()
-        if stay_in_workspace:
-            current_workspace = (await i3.get_tree()).find_focused().workspace().id
-            container = (await i3.get_tree()).find_by_id(window_id)
-            if not container:
-                window_stack.append(window_id)
-                return
-            window_workspace = container.workspace().id
-            if current_workspace != window_workspace:
-                window_stack.append(window_id)
-                return
-        cmd = f'[con_id={window_id}] focus'
-        await i3.command(cmd)
+    try:
+        await swap_focus(i3)
+    except Exception as error:
+        # Usually the window manager is restarting; drop this key press.
+        print(f'i3-swap-focus: key press failed: {error!r}', file=sys.stderr)
 
 
 def remove_pid_file():
@@ -47,14 +62,30 @@ def on_terminate(signum):
     os.kill(os.getpid(), signum)
 
 
+def forget(window_id):
+    if window_id in window_stack:
+        window_stack.remove(window_id)
+
+
 def on_window(conn, event):
-    if "ignore_focus" in event.container.marks:
-        return
-    if event.change == 'focus':
-        if not window_stack or event.container.id != window_stack[0]:
-            window_stack.insert(0, event.container.id)
-            if len(window_stack) > 2:
-                del window_stack[2:]
+    """Keep window_stack as the focus order of the open windows, most recent first."""
+    if event.change == 'close':
+        forget(event.container.id)
+    elif event.change == 'focus' and "ignore_focus" not in event.container.marks:
+        forget(event.container.id)
+        window_stack.insert(0, event.container.id)
+
+
+async def reconnect(socket_path):
+    """Connect again after an i3 restart; None if the window manager does not come back."""
+    deadline = time.monotonic() + RECONNECT_TIMEOUT
+    while time.monotonic() < deadline:
+        await asyncio.sleep(0.1)
+        try:
+            return await Connection(socket_path).connect()
+        except Exception:
+            pass
+    return None
 
 
 async def main():
@@ -65,11 +96,22 @@ async def main():
     for signum in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(signum, on_terminate, signum)
 
-    i3 = await Connection(auto_reconnect=True).connect()
+    i3 = await Connection().connect()
+    socket_path = i3.socket_path
 
+    # The handler reads i3 when called, so it follows the reconnects below.
     loop.add_signal_handler(signal.SIGUSR1, lambda: asyncio.create_task(on_signal(i3)))
-    i3.on('window::focus', on_window)
-    await i3.main()
+    while i3 is not None:
+        i3.on('window::focus', on_window)
+        i3.on('window::close', on_window)
+        try:
+            await i3.main()
+        except Exception:
+            pass  # The connection dropped: i3 is restarting, or the window manager exited.
+        # Container ids change across an i3 restart, so start the history afresh.
+        window_stack.clear()
+        i3 = await reconnect(socket_path)
+    print('i3-swap-focus: the window manager has gone away, exiting', file=sys.stderr)
 
 
 parser = argparse.ArgumentParser(description='i3 script to toggle between last windows.')

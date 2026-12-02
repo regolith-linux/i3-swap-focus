@@ -42,3 +42,12 @@ This script accepts a ``--stay-in-workspace`` flag if you do not wish to focus o
 ```
 exec i3-swap-focus --stay-in-workspace
 ```
+
+### Focus history
+
+The script remembers the windows in the order they were focused. A key press
+goes to the most recent one that is still open, is not the focused window and
+is not marked ``ignore_focus`` (and, with ``--stay-in-workspace``, is on the
+focused workspace). Closed windows are dropped from the history. After an
+in-place i3 restart the script reconnects and starts a new history; it exits
+if the window manager does not come back within 10 seconds.
