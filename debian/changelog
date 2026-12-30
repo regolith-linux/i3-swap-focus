@@ -1,3 +1,18 @@
+i3-swap-focus (0.4.7) focal; urgency=medium
+
+  [ Joseph Moon ]
+  * fedora: add generated Makefile with DESTDIR-aware install targets
+  * fedora: add generated RPM spec and COPR build entry point
+  * fedora: build with Packit (PR checks, unstable on push, testing on release)
+
+  [ rego-port-bot ]
+  * fix: keep the last-window toggle working after closed windows and i3 restarts
+
+  [ Carlos Fernandez ]
+  * fedora: regenerate packaging with the updated generator
+
+ -- Regolith Linux <regolith.linux@gmail.com>  Wed, 30 Dec 2026 08:40:09 -0800
+
 i3-swap-focus (0.4.6) focal; urgency=medium
 
   [ rego-port-bot ]
